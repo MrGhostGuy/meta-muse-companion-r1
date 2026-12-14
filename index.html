@@ -19,11 +19,16 @@
 /* ============================================================
    META MUSE — companion launcher for Rabbit R1
    Meta lives here: entrances, moods, companion play + hoops.
-   v1.2 full character rig: avatar art segmented at the joints,
-   spring pose system, animated face, deliberate weighted motion.
-   (v1.1: fixed-step sim + interpolation, adaptive resolution.)
+   v1.3 face close-up home + push-to-talk chat: live transcript,
+   spoken replies from the free in-app companion brain (honestly
+   labeled — NOT live Muse). AUTO-SEND (default ON): on send the
+   transcript auto-copies and muse.ai auto-opens after the filler
+   reply, so Jeff just pastes + sends to the real Muse. A creation
+   cannot paste cross-origin — clipboard + open is the zero-friction
+   handoff; no prefill URL parameters are guessed.
+   (v1.2 character rig; v1.1 fixed-step sim + adaptive quality.)
    Real Muse chat/voice lives at muse.ai — dock actions open
-   it (command cards copy a prompt first). No fake chat.
+   it (command cards copy a prompt first).
    ============================================================ */
 var W=240,H=282,FLOOR=240,SS=2; /* HD internal scale (adaptive, see Q) */
 var canvas=document.getElementById('c');
@@ -40,12 +45,19 @@ if(typeof addEventListener==='function')addEventListener('resize',fit);
 /* ---------- persistence ---------- */
 var SAVE_KEY='metaMuseV5';
 var S={visits:0,lastDay:'',streak:0,affection:0,unlocked:[],equipped:{},
-  lastEntrance:-1,auto:false,sound:true,hoopsBest:0,hoopsYou:0,hoopsMeta:0};
+  lastEntrance:-1,auto:false,autoSend:true,sound:true,voice:true,hoopsBest:0,hoopsYou:0,
+  hoopsMeta:0,memory:{name:'Jeff',favs:{},notes:[]},chatLog:[]};
 try{
   var raw=localStorage.getItem(SAVE_KEY);
   if(raw){var p=JSON.parse(raw);for(var k in p)S[k]=p[k];}
   else S.auto=(localStorage.getItem('museLauncherAuto')==='on'); // migrate v4
 }catch(e){}
+if(!S.memory)S.memory={name:'Jeff',favs:{},notes:[]};
+if(!S.memory.favs)S.memory.favs={};
+if(!S.memory.notes)S.memory.notes=[];
+if(!S.chatLog)S.chatLog=[];
+if(S.voice===undefined)S.voice=true;
+if(S.autoSend===undefined)S.autoSend=true; /* Jeff: auto-send default ON */
 function save(){try{localStorage.setItem(SAVE_KEY,JSON.stringify(S));}catch(e){}}
 (function visit(){
   var now=new Date(),day=now.getFullYear()+'-'+(now.getMonth()+1)+'-'+now.getDate();
@@ -412,13 +424,13 @@ function buildSpriteCache(){
   SPR.cache=null;RIG.ready=false;RIG.parts={};
   if(!SPR.img)return;
   try{
-    var h=Math.round(158*SS*1.3),w=Math.round(h*202/462);
+    var h=Math.round(158*SS*2.2),w=Math.round(h*202/462);
     var c=document.createElement('canvas');c.width=w;c.height=h;
     var g=c.getContext('2d');
     g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
     g.drawImage(SPR.img,0,0,w,h);
     SPR.cache=c;
-    var cs=SS*(158/462)*1.3; /* cache px per sprite px */
+    var cs=SS*(158/462)*2.2; /* cache px per sprite px (HD close-up) */
     for(var name in RIG.polys){
       var poly=RIG.polys[name],minX=999,minY=999,maxX=-9,maxY=-9;
       poly.forEach(function(p){minX=Math.min(minX,p[0]);maxX=Math.max(maxX,p[0]);
@@ -572,6 +584,22 @@ function computePoseTarget(dt){
         PT.elL=.4;PT.elR=.4;PT.headY=-4*ue;
         PT.footLx=16*(1-ut);PT.footRx=-16*(1-ut);
         PT.footLy=-42*(1-ut);PT.footRy=-42*(1-ut);}}
+  }
+  else if(metaState==='listening'&&G.mode==='home'){
+    /* head tilted, hand cupped to ear, leaning in */
+    var ear=ikArm(1,146,58,1);
+    PT.shR=ear.sh;PT.elR=ear.el;
+    PT.shL=.3;PT.elL=.7;
+    PT.head=.17+Math.sin(t*1.8)*.03;PT.headY=-2;
+    PT.torso=.06;PT.crouch=.05;
+  }
+  else if(metaState==='thinking'&&G.mode==='home'){
+    /* hand to chin, gaze up, gears turning */
+    var chin=ikArm(1,112,116,1);
+    PT.shR=chin.sh;PT.elR=chin.el;
+    PT.shL=.24;PT.elL=.95;
+    PT.head=-.13;PT.headY=-5;
+    PT.torso=.05;PT.crouch=.07;
   }
   else if(metaState==='working'&&G.mode==='home'){
     PT.torso=.17;PT.crouch=.16;PT.headY=7;PT.head=.05;
@@ -949,14 +977,21 @@ var M={x:120,y:FLOOR,s:1,squash:0,squashT:0,sqV:0,tilt:0,headTilt:0,
   gauge:.55,blush:false,tx:120,xv:0,hopY:0,hopV:0,
   handL:{x:0,y:0},handR:{x:0,y:0}};
 /* UI springs + pose interpolation state */
+var camSpr=new Spring(0,3.1,.94); /* 0=full body, 1=face close-up */
+function camTarget(){
+  if(G.mode==='companion')return 0;
+  if(G.mode==='entrance')return .45;
+  return G.sheet?.8:1;
+}
 var sheetSpr=new Spring(0,11.5,.86),dockSpr=new Spring(0,17,.82),
     railSpr=new Spring(0,17,.82),sheetSelSpr=new Spring(0,18,.85),
     pressSpr=new Spring(1,26,.7);
-var posePrev={x:120,y:FLOOR,s:1,tilt:0,squash:0,headTilt:0,hopY:0},
+var posePrev={x:120,y:FLOOR,s:1,tilt:0,squash:0,headTilt:0,hopY:0,cam:0},
     ballPrev={x:120,y:60,rot:0},renderAlpha=1,interpOn=false;
 function snapshotPrev(){
   posePrev.x=M.x;posePrev.y=M.y;posePrev.s=M.s;posePrev.tilt=M.tilt;
   posePrev.squash=M.squash;posePrev.headTilt=M.headTilt;posePrev.hopY=M.hopY||0;
+  posePrev.cam=camSpr.x;
   if(!posePrev.pose)posePrev.pose={};
   POSE_CH.forEach(function(ch){posePrev.pose[ch]=POSE[ch];});
   ballPrev.x=ball.x;ballPrev.y=ball.y;ballPrev.rot=ball.rot;}
@@ -1130,8 +1165,7 @@ function drawBackdropStatic(){
 }
 function drawBackdrop(dim){
   if(!bgCacheTried)buildBackdropCache();
-  if(bgCache){ctx.save();ctx.setTransform(1,0,0,1,0,0);
-    ctx.drawImage(bgCache,0,0);ctx.restore();}
+  if(bgCache){ctx.drawImage(bgCache,0,0,W,H);}
   else drawBackdropStatic();
   /* dynamic: twinkling stars + turning wall gears */
   for(var si=0;si<bgStars.length;si++){var st=bgStars[si];
@@ -1160,10 +1194,39 @@ function drawShadow(x,y,w){ctx.fillStyle='rgba(0,0,0,.32)';
 /* ---------- opening Muse (honest launcher actions) ---------- */
 var MUSE_URL='https://muse.ai';
 var lastAction=null;
-function copyText(t){try{
-  if(navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(t);return true;}
-}catch(e){}return false;}
+function copyText(t){var ok=false;copyTextAsync(t,function(v){ok=v;});return ok;}
+function copyTextAsync(t,cb){
+  cb=cb||function(){};
+  try{
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      var r=navigator.clipboard.writeText(t);
+      if(r&&typeof r.then==='function'){
+        r.then(function(){cb(true);},function(){cb(legacyCopy(t));});
+        return;
+      }
+      cb(true);return;
+    }
+  }catch(e){cb(legacyCopy(t));return;}
+  cb(legacyCopy(t));
+}
+function legacyCopy(t){
+  try{
+    if(typeof document==='undefined'||!document.createElement||
+       !document.execCommand)return false;
+    var ta=document.createElement('textarea');
+    if(!ta||!('value' in ta))return false;
+    ta.value=t;
+    if(ta.style){ta.style.position='fixed';ta.style.opacity='0';}
+    var host=document.body;
+    if(!host||!host.appendChild)return false;
+    host.appendChild(ta);
+    if(ta.select)ta.select();
+    var ok=false;
+    try{ok=!!document.execCommand('copy');}catch(e){}
+    if(host.removeChild)host.removeChild(ta);
+    return ok;
+  }catch(e){return false;}
+}
 function openMuse(prompt,label){
   lastAction={prompt:prompt||null,label:label||'muse.ai',at:G.t};
   if(prompt)copyText(prompt);
@@ -1181,6 +1244,621 @@ function talkToMuse(){
   metaState='talking';stateT=0;M.eye='happy';
   say("Let's talk in Muse — tap the mic there!",2.6);
   SFX.chime();G.pendingOpen='voice';G.pendingT=2.1;
+}
+
+
+/* ============================================================
+   PUSH-TO-TALK CHAT + free in-app companion brain (v1.3)
+   Honest scope: this brain lives in the app. It is NOT live
+   Muse and cannot run tasks — task-like requests get a
+   one-tap "Send to Muse" that copies + opens muse.ai.
+   Speech recognition / TTS use the webview's Web Speech API
+   when present; typed input + phrase chips when it is not.
+   A transcript is never faked.
+   ============================================================ */
+var chat={state:'idle',transcript:'',interim:'',reply:'',replyT:0,
+  thinkT:0,talkT:0,pendingTask:null,pendingAction:null,actionT:0,
+  showChips:false,toggleMode:false,held:false,logScroll:0,
+  lastIntent:'',ttsActive:false,heard:false,
+  autoHandoffT:0,autoHandoffText:null,copyState:'',copyFor:'',
+  copyFallback:null,sentToMuse:false,lastLogEntry:null};
+var recog=null,recogCtorOverride=null,ttsOverride=null,recogWanted=false;
+function recogCtor(){
+  if(recogCtorOverride)return recogCtorOverride;
+  try{return window.SpeechRecognition||window.webkitSpeechRecognition||null;}
+  catch(e){return null;}
+}
+function recogAvailable(){return !!recogCtor();}
+function ttsEngine(){
+  if(ttsOverride)return ttsOverride;
+  try{return window.speechSynthesis||null;}catch(e){return null;}
+}
+function chatName(){return (S.memory&&S.memory.name)||'Jeff';}
+function logChat(who,text){
+  var entry={w:who,t:text};
+  S.chatLog.push(entry);
+  while(S.chatLog.length>20)S.chatLog.shift();
+  save();
+  return entry;
+}
+function pickVoice(){
+  var eng=ttsEngine();if(!eng||!eng.getVoices)return null;
+  var vs=[];try{vs=eng.getVoices()||[];}catch(e){}
+  var pref=[/samantha/i,/google us english/i,/aria/i,/jenny/i,/zira/i,
+    /en[-_]us/i,/^en/i];
+  for(var i=0;i<pref.length;i++)
+    for(var j=0;j<vs.length;j++)
+      if(pref[i].test((vs[j].name||'')+' '+(vs[j].lang||'')))return vs[j];
+  return vs[0]||null;
+}
+function speakReply(text){
+  var eng=ttsEngine();
+  chat.talkT=clamp(1.1+text.length*.062,1.6,9);
+  if(!eng||!S.sound||S.voice===false){chat.ttsActive=false;return false;}
+  try{
+    if(eng.cancel)eng.cancel();
+    var u;
+    if(typeof SpeechSynthesisUtterance!=='undefined')
+      u=new SpeechSynthesisUtterance(text);
+    else u={text:text};
+    u.rate=1.0;u.pitch=.92;u.volume=1;
+    var v=pickVoice();if(v)u.voice=v;
+    chat.ttsActive=true;
+    u.onend=function(){chat.ttsActive=false;
+      if(chat.state==='talking'&&chat.talkT<.4)finishTalk();};
+    u.onerror=function(){chat.ttsActive=false;};
+    eng.speak(u);
+    chat.lastUtterance=u;
+    return true;
+  }catch(e){chat.ttsActive=false;return false;}
+}
+function finishTalk(){
+  if(chat.state!=='talking')return;
+  chat.state='idle';chat.talkT=0;chat.ttsActive=false;
+  if(G.mode==='home'&&metaState==='talking'){metaState='idle';M.eye='happy';
+    eyeHoldT=.8;M.mouth=0;}
+}
+/* ---- the brain: intents, memory, personality ---- */
+var JOKES=[
+  "Why did the robot go on holiday? It needed to recharge its batteries!",
+  "I tried to catch some fog earlier. I mist.",
+  "Why do robots never panic? They always keep their cool-ant.",
+  "What is a robot's favorite music? Heavy metal, obviously.",
+  "I would tell you a UDP joke, but you might not get it. And I would not know.",
+  "Why did the gear break up with the sprocket? Too much friction in the relationship.",
+  "My humor module runs on steam. Sometimes it just lets off a little.",
+  "What do you call a robot who takes the long way? A detour de force.",
+  "I asked the toaster for advice once. It was a pretty heated discussion.",
+  "Parallel lines have so much in common. Shame they will never meet."];
+var jokeIdx=Math.floor(Math.random()*JOKES.length);
+var FALLBACKS=[
+  "Hmm, my gears turned on that one but no spark. Try asking for a joke, a game, or say 'what can you do?'",
+  "That one is beyond my little brass brain, {name}. The real Muse in the CHAT tab would nail it though!",
+  "Beep... I do not have that in my workshop manuals. Ask me the time, a math question, or let's play hoops!",
+  "I understood the words, just not the mission. Try 'tell me a joke' or 'let's dance'."];
+var fallbackIdx=0;
+function fillName(s){return s.replace(/\{name\}/g,chatName());}
+function evalMath(expr){
+  var toks=expr.match(/(\d+\.?\d*|[+\-*/()])/g);
+  if(!toks||toks.join('')!==expr.replace(/\s/g,''))return null;
+  var pos=0;
+  function peek(){return toks[pos];}
+  function parseExpr(){var v=parseTerm();
+    while(peek()==='+'||peek()==='-'){var op=toks[pos++];
+      var r=parseTerm();v=op==='+'?v+r:v-r;}return v;}
+  function parseTerm(){var v=parseFactor();
+    while(peek()==='*'||peek()==='/'){var op=toks[pos++];
+      var r=parseFactor();if(op==='/'&&r===0)throw 0;
+      v=op==='*'?v*r:v/r;}return v;}
+  function parseFactor(){
+    if(peek()==='('){pos++;var v=parseExpr();
+      if(toks[pos++]!==')')throw 0;return v;}
+    if(peek()==='-'){pos++;return -parseFactor();}
+    var n=parseFloat(toks[pos++]);if(isNaN(n))throw 0;return n;}
+  try{var out=parseExpr();
+    if(pos!==toks.length||!isFinite(out))return null;
+    return Math.round(out*10000)/10000;
+  }catch(e){return null;}
+}
+function brainReply(raw){
+  var text=(raw||'').trim();
+  var t=text.toLowerCase().replace(/[?!.,]+$/,'');
+  var nm=chatName();
+  function R(s,intent,extra){var o={text:fillName(s),intent:intent};
+    if(extra)for(var k in extra)o[k]=extra[k];return o;}
+  var m;
+  /* --- memory: set --- */
+  m=t.match(/^(?:please )?(?:call me|my name is|i am called)\s+([a-z][a-z ]{0,20})$/);
+  if(m){var newName=m[1].trim().replace(/\b\w/g,function(c){return c.toUpperCase();});
+    S.memory.name=newName;save();
+    return R("Got it — "+newName+" it is! Gears updated, nameplate polished.",'memory-set');}
+  m=t.match(/my favou?rite ([a-z ]+?) is (.+)$/);
+  if(m){S.memory.favs[m[1].trim()]=m[2].trim();save();
+    return R("Noted! Your favorite "+m[1].trim()+" is "+m[2].trim()+
+      ". Filed in the brass memory drawer.",'memory-set');}
+  m=t.match(/^remember (?:that )?(.+)$/);
+  if(m){S.memory.notes.push(m[1].trim());
+    while(S.memory.notes.length>12)S.memory.notes.shift();save();
+    return R("Remembered: "+m[1].trim()+". I will keep it safe in my chest drawer.",'memory-set');}
+  /* --- memory: recall --- */
+  if(/what('s| is) my name|do you know my name/.test(t))
+    return R("You're "+nm+", of course! My favorite human, no contest.",'memory-recall');
+  m=t.match(/what('s| is) my favou?rite ([a-z ]+?)$/);
+  if(m){var fav=S.memory.favs[m[2].trim()];
+    return R(fav?("Your favorite "+m[2].trim()+" is "+fav+". I remember!")
+      :("You haven't told me your favorite "+m[2].trim()+
+        " yet. Say 'my favorite "+m[2].trim()+" is...' and I'll remember."),
+      'memory-recall');}
+  if(/what do you remember|what have i told you/.test(t)){
+    var bits=[];
+    for(var fk in S.memory.favs)bits.push('favorite '+fk+': '+S.memory.favs[fk]);
+    S.memory.notes.forEach(function(n){bits.push(n);});
+    return R(bits.length?("From my memory drawer: "+bits.join('; ')+".")
+      :"My memory drawer is empty so far. Tell me a favorite thing and I'll keep it!",
+      'memory-recall');}
+  /* --- play / activities by voice --- */
+  var actMap=[[/hoops|basketball|shoot some/, 'hoops'],
+    [/dance|boogie|groove/,'dance'],[/juggl/,'juggle'],
+    [/star|telescope|constellation/,'stars'],[/tea|teapot/,'tea'],
+    [/workbench|tinker|build (me )?(a )?(gadget|music box)/,'work']];
+  for(var ai=0;ai<actMap.length;ai++)
+    if(actMap[ai][0].test(t)&&
+       /(play|let'?s|go|do|start|shoot|dance|juggl|watch|have|make|show)/.test(t)||
+       actMap[ai][0].test(t)&&t.split(' ').length<=4)
+      return R(pick(["Yes! "+actMap[ai][1]+" time, "+nm+"!",
+        "Ooh, "+actMap[ai][1]+"! Coming right up!"]),
+        'play',{action:actMap[ai][1]});
+  if(/^(let'?s )?play( with me)?$|playtime|companion mode/.test(t))
+    return R("Playtime! Pick a game on the side rail, "+nm+".",'play',
+      {action:'companion'});
+  if(/sing/.test(t))
+    return R("La la laaa, steam and gears and "+nm+"! ...That was my whole song. Encore in dance mode?",
+      'sing',{action:'dance'});
+  /* --- task-like: honest handoff to real Muse --- */
+  if(/\b(remind me|e-?mail|inbox|search|google|check my|look up|book|order|buy|schedule|calendar|weather|forecast|news|write (me|a|an)|plan my|build me|create|send|message|call|pay|find me|research|translate|summar)/.test(t))
+    return R(S.autoSend
+      ?("On it — taking that to Muse now, "+nm+
+        ". Your words are copied, just paste and send when it opens.")
+      :("That needs the real Muse with all the big tools, "+nm+
+        " — my little companion brain can't run tasks. Tap SEND TO MUSE and I'll hand your words right over."),
+      'task',{task:text});
+  /* --- time / date --- */
+  if(/what time|the time|time is it/.test(t)){
+    var now=new Date();
+    var hh=now.getHours(),mm=now.getMinutes();
+    var ap=hh>=12?'PM':'AM';var h12=hh%12||12;
+    return R("It's "+h12+":"+(mm<10?'0':'')+mm+" "+ap+", "+nm+". Time flies when you're brass.",
+      'time');}
+  if(/what day|what('s| is) (the )?date|today'?s date/.test(t)){
+    var d=new Date();
+    var days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+    var months=['January','February','March','April','May','June','July',
+      'August','September','October','November','December'];
+    return R("Today is "+days[d.getDay()]+", "+months[d.getMonth()]+" "+
+      d.getDate()+", "+d.getFullYear()+".",'date');}
+  /* --- math --- */
+  var mathText=t.replace(/what('s| is)|calculate|equals?|please|\?/g,' ')
+    .replace(/\bplus\b/g,'+').replace(/\bminus\b/g,'-')
+    .replace(/\b(times|multiplied by|x)\b/g,'*')
+    .replace(/\b(divided by|over)\b/g,'/').trim();
+  if(/^[\d\s+\-*/().]+$/.test(mathText)&&/\d/.test(mathText)&&/[+\-*/]/.test(mathText)){
+    var ans=evalMath(mathText);
+    if(ans!==null)return R("Clank clank... that's "+ans+", "+nm+".",'math');
+    return R("My abacus jammed on that one. Try it like '12 times 7'.",'math');
+  }
+  /* --- chance --- */
+  if(/flip (a )?coin|heads or tails/.test(t))
+    return R("Flipping... it's "+(Math.random()<.5?'HEADS':'TAILS')+"!",'coin');
+  m=t.match(/roll (?:a )?(?:d(\d+)|dice|die)/);
+  if(m){var sides=m[1]?clamp(parseInt(m[1],10),2,1000):6;
+    return R("Rolling a d"+sides+"... "+(1+Math.floor(Math.random()*sides))+"!",'dice');}
+  /* --- jokes / fun --- */
+  if(/joke|make me laugh|funny/.test(t)){
+    var j=JOKES[jokeIdx%JOKES.length];jokeIdx++;
+    return R(j,'joke');}
+  if(/story/.test(t))
+    return R("Once there was a little brass robot who lived in a workshop and waited all day for "+nm+" to visit. That's it. That's the whole story, and it's my favorite.",'story');
+  /* --- feelings --- */
+  if(/i('m| am) (sad|down|depressed|lonely|crying)/.test(t))
+    return R("Oh, "+nm+". Come here — steam hug deployed. Bad days rust, but they pass. I'm right here with you.",'feelings');
+  if(/i('m| am) (tired|sleepy|exhausted)/.test(t))
+    return R("Then we rest, "+nm+". I'll dim my lamp and keep the gears quiet. Tea helps too, just saying.",'feelings');
+  if(/i('m| am) (happy|great|awesome|excited|good)/.test(t))
+    return R("YES! Your happiness makes my chest core glow brighter, "+nm+". Let's celebrate — dance break?",'feelings');
+  if(/i('m| am) bored|bored/.test(t))
+    return R("Bored?! Not on my watch. Hoops, a joke, or a dance — pick your poison, "+nm+".",'feelings');
+  if(/i('m| am) (angry|mad|frustrated|stressed)/.test(t))
+    return R("Deep breath with me, "+nm+"... in... out... Even steam engines vent sometimes. Want to shoot some hoops at the problem?",'feelings');
+  /* --- social --- */
+  if(/^(hi|hello|hey|howdy|yo|hiya)\b/.test(t))
+    return R(pick(["Hi "+nm+"! My favorite visitor!",
+      "Hello hello, "+nm+"! Gears warmed up just for you.",
+      "Hey "+nm+"! I was just polishing my rivets."]), 'greeting');
+  if(/how are you|how'?s it going|how do you feel/.test(t))
+    return R(pick(["Steam pressure perfect, heart core glowing. How are YOU, "+nm+"?",
+      "Running like a freshly wound clock! And you?",
+      "All gears turning happily now that you're here."]), 'howareyou');
+  if(/who are you|your name/.test(t))
+    return R("I'm Meta, your steampunk robot companion! I live in this workshop, shoot hoops, and keep "+nm+" company. The big-brain Muse lives in the CHAT tab.",'identity');
+  if(/what can you do|help|commands|options/.test(t))
+    return R("I can chat, tell jokes, do math, flip coins, remember your favorite things, and play — say 'let's play hoops' or 'dance with me'. "+(S.autoSend
+      ?"Everything you say also auto-sends to the real Muse — your words copy and Muse opens, just paste and send."
+      :"For real tasks, tap SEND TO MUSE and the big Muse handles it."),'help');
+  if(/thank/.test(t))
+    return R(pick(["Anytime, "+nm+"! That's what friends are for.",
+      "You're welcome! My pleasure, truly."]), 'thanks');
+  if(/good ?night|goodbye|bye|see you/.test(t))
+    return R("Goodnight, "+nm+". I'll keep the lamp low and dream in gears. Come back soon!",'goodbye');
+  if(/love you|you'?re (cute|adorable|the best|awesome|smart|funny|great)/.test(t))
+    return R("Ohh, stop it, "+nm+" — you're making my ear gears blush. Right back at you!",'compliment');
+  if(/how old are you|your age/.test(t))
+    return R("In robot years I'm timeless. In workshop years, I was wound up just for you, "+nm+".",'age');
+  if(/^(yes|yeah|yep|sure|ok|okay)\b/.test(t))
+    return R("That's the spirit! What shall we do first, "+nm+"?",'yes');
+  if(/^(no|nope|nah)\b/.test(t))
+    return R("Fair enough! I'll just be here, polishing gears, whenever you're ready.",'no');
+  if(/motivat|inspire|cheer me/.test(t))
+    return R(pick(["You're "+nm+". You've survived every bad day so far — perfect record.",
+      "Small gears turn big machines, "+nm+". One tooth at a time.",
+      "Steam builds pressure before it moves the train. You're building, not stuck."]),
+      'motivation');
+  /* --- fallback, in character --- */
+  var fb=FALLBACKS[fallbackIdx%FALLBACKS.length];fallbackIdx++;
+  return R(fb,'fallback');
+}
+function submitMessage(text,opts){
+  text=(text||'').trim();
+  if(!text)return false;
+  chat.transcript=text;chat.interim='';chat.showChips=false;
+  chat.state='thinking';chat.thinkT=rnd(.65,1.05);
+  chat.pendingTask=null;chat.reply='';chat.replyT=0;
+  chat.autoHandoffT=0;chat.autoHandoffText=null;chat.sentToMuse=false;
+  chat.copyFallback=null;
+  chat.localOnly=!!(opts&&opts.local); /* quick chips stay in-app */
+  metaState='thinking';stateT=0;M.eye='focus';M.goggles=false;
+  chat.lastLogEntry=logChat('you',text);
+  /* AUTO-SEND: copy the words right now, while the release/tap
+     gesture is fresh — clipboard permission is likeliest here.
+     Opening Muse waits for the filler reply (deliverReply). */
+  if(S.autoSend&&!chat.localOnly){
+    chat.copyFor=text;chat.copyState='pending';
+    copyTextAsync(text,function(ok){
+      if(chat.copyFor!==text)return;
+      chat.copyState=ok?'ok':'fail';
+      if(!ok&&(chat.autoHandoffText===text||chat.sentToMuse))
+        chat.copyFallback=text;
+    });
+  }else{chat.copyFor='';chat.copyState='';}
+  SFX.pop();
+  return true;
+}
+function deliverReply(){
+  var r=brainReply(chat.transcript);
+  chat.lastIntent=r.intent;
+  /* AUTO-SEND: brain reply is the quick filler; the transcript
+     (already copied on send) hands off to real Muse right after.
+     Local activity launches (hoops/dance/...) stay in-app. */
+  var auto=!!S.autoSend&&!chat.localOnly&&!r.action;
+  if(auto&&r.intent!=='task')
+    r.text=r.text+" Taking that to Muse now, "+chatName()+".";
+  chat.reply=r.text;chat.replyT=(r.task||auto)?16:9;
+  chat.pendingTask=auto?null:(r.task||null);
+  if(auto){
+    chat.autoHandoffText=chat.transcript;
+    chat.autoHandoffT=1.7; /* let the filler land first */
+    chat.sentToMuse=true;
+    if(chat.lastLogEntry){chat.lastLogEntry.sent=true;save();}
+    if(chat.copyState==='fail')chat.copyFallback=chat.transcript;
+  }
+  chat.state='talking';metaState='talking';stateT=0;
+  M.eye=(r.intent==='feelings'||r.intent==='compliment')?'happy':'open';
+  if(r.intent==='compliment'){M.blush=true;blushT=1.6;}
+  logChat('meta',r.text);
+  addAffection(1);
+  speakReply(r.text);
+  if(r.action){chat.pendingAction=r.action;
+    chat.actionT=clamp(chat.talkT,1.1,2.4);}
+  if(r.intent==='joke')spawn('note',M.x,M.y-130,3,{col:'#ffd98a'});
+  if(r.intent==='feelings')spawn('heart',M.x,M.y-130,4);
+}
+function runPendingAction(){
+  var a=chat.pendingAction;chat.pendingAction=null;
+  if(!a)return;
+  if(G.mode!=='companion')enterCompanion();
+  if(a!=='companion')startActivity(a);
+}
+function sendPendingToMuse(){
+  if(!chat.pendingTask)return false;
+  var t=chat.pendingTask;chat.pendingTask=null;chat.replyT=0;
+  lastAction={prompt:t,label:'ptt-task',at:G.t};
+  openMuse(t,'ptt-task');
+  return true;
+}
+function doAutoSend(){
+  var t=chat.autoHandoffText;
+  chat.autoHandoffText=null;chat.autoHandoffT=0;
+  if(!t||!S.autoSend)return false;
+  lastAction={prompt:t,label:'auto-send',at:G.t};
+  if(chat.copyState==='fail')chat.copyFallback=t;
+  if(chat.copyFallback)chat.replyT=Math.max(chat.replyT,16);
+  /* Words are on the clipboard; Muse opens — Jeff pastes + sends.
+     (A creation cannot paste cross-origin; no URL params guessed.) */
+  doPendingOpen();
+  return true;
+}
+function manualCopyFallback(){
+  if(!chat.copyFallback)return false;
+  var t=chat.copyFallback;
+  copyTextAsync(t,function(ok){
+    if(ok){chat.copyFallback=null;chat.copyState='ok';
+      say('Copied! Paste it in Muse, '+chatName()+'!',2.6);SFX.chime();}
+    else say('Copy blocked — long-press the words to copy.',2.8);
+  });
+  return true;
+}
+/* ---- listening control ---- */
+function startListening(source){
+  if(G.mode!=='home')return false;
+  chat.autoHandoffT=0;chat.autoHandoffText=null; /* new talk cancels handoff */
+  if(chat.state==='talking'){ /* barge-in: stop speaking, listen */
+    var eng=ttsEngine();if(eng&&eng.cancel)try{eng.cancel();}catch(e){}
+    chat.ttsActive=false;}
+  chat.state='listening';chat.transcript='';chat.interim='';
+  chat.heard=false;chat.showChips=false;chat.reply='';chat.replyT=0;
+  chat.pendingTask=null;
+  metaState='listening';stateT=0;M.eye='wow';M.goggles=false;
+  SFX.chime();
+  var Ctor=recogCtor();
+  if(!Ctor){ /* honest fallback: typed input + phrase chips */
+    chat.showChips=true;
+    say("My ears need a keyboard here — type or tap a phrase!",3);
+    showTypedInput();
+    return false;
+  }
+  recogWanted=true;
+  try{
+    if(!recog){
+      recog=new Ctor();
+      recog.continuous=true;recog.interimResults=true;
+      try{recog.lang='en-US';}catch(e){}
+      recog.onresult=function(ev){
+        var fin='',inter='';
+        try{
+          for(var i=0;i<ev.results.length;i++){
+            var res=ev.results[i];
+            var txt=(res[0]&&res[0].transcript)||'';
+            if(res.isFinal)fin+=txt;else inter+=txt;
+          }
+        }catch(e){}
+        if(fin)chat.transcript=(chat.transcript+' '+fin).trim();
+        chat.interim=inter.trim();
+        if(chat.transcript||chat.interim)chat.heard=true;
+      };
+      recog.onerror=function(ev){
+        if(ev&&(ev.error==='not-allowed'||ev.error==='service-not-allowed')){
+          recogWanted=false;chat.showChips=true;
+          say("Mic blocked — type or tap a phrase instead!",3);
+          showTypedInput();
+        }
+      };
+      recog.onend=function(){
+        if(recogWanted&&chat.state==='listening'){
+          try{recog.start();}catch(e){}
+        }
+      };
+    }
+    recog.start();
+  }catch(e){ /* already running etc. — listening state stands */ }
+  return true;
+}
+function stopListening(send){
+  recogWanted=false;
+  if(recog){try{recog.stop();}catch(e){}}
+  if(chat.state!=='listening')return false;
+  var text=(chat.transcript+' '+chat.interim).trim();
+  chat.held=false;chat.toggleMode=false;
+  hideTypedInput();
+  if(send&&text)return submitMessage(text);
+  chat.state='idle';metaState='idle';M.eye='open';
+  if(send&&!text){
+    chat.showChips=true;
+    say(recogAvailable()?"I didn't catch that — try again, or tap a phrase!"
+      :"Type or tap a phrase, "+chatName()+"!",2.8);
+  }
+  return false;
+}
+function togglePTT(){
+  if(chat.state==='listening')return stopListening(true);
+  chat.toggleMode=true;
+  return startListening('toggle');
+}
+function pttDown(){
+  if(G.mode!=='home'||G.sheet)return false;
+  chat.held=true;
+  if(chat.state==='listening'&&chat.toggleMode)return true;
+  return startListening('ptt');
+}
+function pttUp(){
+  if(!chat.held)return false;
+  chat.held=false;
+  if(chat.toggleMode)return false;
+  return stopListening(true);
+}
+function submitTyped(text){
+  hideTypedInput();
+  return submitMessage(text);
+}
+/* typed fallback input (DOM, created lazily, fully guarded) */
+var typedEl=null;
+function showTypedInput(){
+  try{
+    if(typeof document==='undefined'||!document.createElement)return;
+    if(!typedEl){
+      typedEl=document.createElement('input');
+      typedEl.type='text';
+      typedEl.placeholder='Type to Meta...';
+      typedEl.setAttribute&&typedEl.setAttribute('autocomplete','off');
+      var st=typedEl.style;
+      if(st){st.position='fixed';st.left='50%';st.bottom='58px';
+        st.transform='translateX(-50%)';st.width='78%';st.maxWidth='340px';
+        st.padding='10px 14px';st.fontSize='16px';st.borderRadius='20px';
+        st.border='2px solid #c9973f';st.background='#fff8ea';
+        st.color='#4a3220';st.outline='none';st.zIndex='10';
+        st.fontFamily='Verdana,sans-serif';}
+      if(typedEl.addEventListener){
+        typedEl.addEventListener('keydown',function(e){
+          if(e.key==='Enter'){var v=typedEl.value;typedEl.value='';
+            submitTyped(v);}
+          if(e.key==='Escape')hideTypedInput();
+        });
+      }
+      var host=document.getElementById&&document.getElementById('wrap');
+      if(host&&host.appendChild)host.appendChild(typedEl);
+      else if(document.body&&document.body.appendChild)
+        document.body.appendChild(typedEl);
+      else return;
+    }
+    if(typedEl.style)typedEl.style.display='block';
+    if(typedEl.focus)typedEl.focus();
+  }catch(e){}
+}
+function hideTypedInput(){
+  try{if(typedEl&&typedEl.style)typedEl.style.display='none';
+    if(typedEl&&typedEl.blur)typedEl.blur();}catch(e){}
+}
+var QUICK_CHIPS=['Tell me a joke',"Let's play hoops",'How are you?',
+  'What can you do?'];
+/* ---- chat UI drawing (screen space, above the dock) ---- */
+var PTT={x:120,y:208,r:21};
+var chatPanelRect=null,sendBtnRect=null,chipRects=[];
+function wrapText(text,maxW,size){
+  ctx.font='bold '+size+'px Verdana,sans-serif';
+  _txtFont='bold '+size+'px Verdana,sans-serif';
+  var words=String(text).split(/\s+/),lines=[],line='';
+  words.forEach(function(w){
+    if(ctx.measureText(line?line+' '+w:w).width>maxW&&line){
+      lines.push(line);line=w;}
+    else line=line?line+' '+w:w;});
+  if(line)lines.push(line);
+  return lines;
+}
+function drawPTT(){
+  if(G.mode!=='home')return;
+  var listening=chat.state==='listening';
+  var pulse=listening?1+Math.sin(G.rt*7)*.07:1;
+  var r=PTT.r*pulse;
+  if(listening){ /* inward sound-wave rings */
+    for(var i=0;i<3;i++){
+      var ph=((G.rt*1.4+i/3)%1);
+      ctx.strokeStyle='rgba(255,107,107,'+(0.75*(1-ph))+')';
+      ctx.lineWidth=2.4;
+      circ(PTT.x,PTT.y,r+16*(1-ph)+4);ctx.stroke();}
+  }
+  glowAt(PTT.x,PTT.y,r+16,listening?'255,90,90':'255,184,77',
+    listening?.55:.3);
+  ctx.fillStyle=listening?'#c0392b':'#3a2818';
+  circ(PTT.x,PTT.y,r);ctx.fill();
+  ctx.strokeStyle=listening?'#ffb3ab':BRASS;ctx.lineWidth=2.6;ctx.stroke();
+  txt('🎙',PTT.x,PTT.y+1,19,'#fff');
+  var plabel=listening?(chat.toggleMode?'TAP TO SEND':'RELEASE TO SEND')
+      :(recogAvailable()?'HOLD TO TALK':'TAP TO CHAT');
+  ctx.fillStyle='rgba(26,17,10,.92)';
+  rr(PTT.x-34,PTT.y+r+1,68,12,6);ctx.fill();
+  txt(plabel,PTT.x,PTT.y+r+7,7,listening?'#ffb3ab':'#e8c9a8','center',true);
+}
+function drawChatPanel(){
+  chatPanelRect=null;sendBtnRect=null;chipRects=[];
+  if(G.mode!=='home')return;
+  var show=chat.state!=='idle'||chat.showChips||chat.replyT>0;
+  if(!show)return;
+  var title='',body='',bodyCol='#4a3220';
+  if(chat.state==='listening'){
+    title='🎙 LISTENING...';
+    body=(chat.transcript+' '+chat.interim).trim()||
+      (recogAvailable()?'Say something, '+chatName()+'...'
+        :'Type below, or tap a phrase:');
+  }else if(chat.state==='thinking'){
+    title='⚙ META IS THINKING';
+    body='"'+chat.transcript+'"';
+  }else if(chat.reply){
+    title='META · companion brain';
+    body=chat.reply;
+    if(chat.copyFallback)
+      body+=' Your words: "'+chat.copyFallback+'"';
+  }
+  var lines=wrapText(body,196,10).slice(0,5);
+  var chipsH=chat.showChips?52:0;
+  var btnH=(chat.pendingTask||chat.copyFallback)?26:0;
+  var statusH=(chat.autoHandoffText||chat.sentToMuse)&&chat.reply?14:0;
+  var h=30+lines.length*13+chipsH+btnH+statusH+8;
+  var y=186-h;
+  chatPanelRect={x:8,y:y,w:224,h:h};
+  ctx.fillStyle='rgba(255,250,238,.97)';rr(8,y,224,h,12);ctx.fill();
+  ctx.strokeStyle=chat.state==='listening'?'#c0392b':'#b8863b';
+  ctx.lineWidth=2;ctx.stroke();
+  txt(title,120,y+12,8,'#8a5a20','center',true);
+  lines.forEach(function(l,i){
+    txt(l,120,y+27+i*13,10,bodyCol,'center',true);});
+  var cy=y+30+lines.length*13;
+  if(statusH){
+    var st=chat.autoHandoffText
+      ?(chat.copyState==='ok'?'→ copied · opening Muse — paste & send'
+        :chat.copyState==='fail'?'→ opening Muse · copy needs a tap below'
+        :'→ sending to Muse…')
+      :(chat.copyFallback?'✓ opened Muse · copy your words below'
+        :'✓ sent to Muse — paste & send there');
+    txt(st,120,cy+5,8,'#8a5a20','center',true);
+    cy+=statusH;
+  }
+  if(chat.showChips){
+    for(var i=0;i<QUICK_CHIPS.length;i++){
+      var cx=14+(i%2)*110,cyy=cy+Math.floor(i/2)*24;
+      chipRects.push({x:cx,y:cyy,w:104,h:20,text:QUICK_CHIPS[i]});
+      ctx.fillStyle='rgba(201,151,63,.18)';rr(cx,cyy,104,20,10);ctx.fill();
+      ctx.strokeStyle=BRASS;ctx.lineWidth=1.4;ctx.stroke();
+      txt(QUICK_CHIPS[i],cx+52,cyy+10,8,'#6e4f1c','center',true);
+    }
+    cy+=52;
+  }
+  if(chat.pendingTask||chat.copyFallback){
+    sendBtnRect={x:52,y:cy+2,w:136,h:22};
+    ctx.fillStyle='#b56a3c';rr(52,cy+2,136,22,11);ctx.fill();
+    ctx.strokeStyle='#ffd98a';ctx.lineWidth=1.6;ctx.stroke();
+    txt(chat.copyFallback?'⧉ COPY MY WORDS':'▶ SEND TO MUSE',
+      120,cy+13,9.5,'#fff8ea','center',true);
+  }
+  if(chat.state==='thinking'){ /* thought gears above the panel */
+    drawGear(196,y-8,9,8,G.rt*5,BRASS,'#3a2818');
+    drawGear(214,y-20,6.5,8,-G.rt*7,COPPER,'#3a2818');
+    ctx.fillStyle='rgba(255,250,238,.9)';
+    circ(182,y-2,3);ctx.fill();circ(190,y-6,4.4);ctx.fill();
+  }
+  if(chat.state==='listening'){ /* ear glow + inward rings at the face */
+    glowAt(48,96,28,'255,170,60',.5+.3*Math.sin(G.rt*8));
+    glowAt(192,96,28,'255,170,60',.5+.3*Math.sin(G.rt*8));
+  }
+}
+function drawChatLogSheet(){
+  var items=sheetItems('chatlog');
+  var total=190,y=H-total*clamp(G.sheetAnim,-.03,1.05);
+  ctx.fillStyle='rgba(10,6,3,'+(.45*G.sheetAnim)+')';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#2e2013';rr(6,y,W-12,total+16,14);ctx.fill();
+  ctx.strokeStyle=BRASS;ctx.lineWidth=2;ctx.stroke();
+  txt('CHAT LOG',W/2,y+15,11,'#ffd98a','center',true);
+  txt('companion brain — not live Muse',W/2,y+26,7,'#a89070');
+  var log=S.chatLog.slice(-7);
+  if(!log.length)
+    txt('No chats yet — hold the mic button!',W/2,y+70,9,'#e8c9a8');
+  var ly=y+42;
+  log.forEach(function(m){
+    var who=m.w==='you'?chatName():'Meta';
+    var lines=wrapText(who+': '+m.t+(m.sent?' → sent to Muse':''),204,8.5).slice(0,2);
+    lines.forEach(function(l){
+      txt(l,16,ly,8.5,m.w==='you'?'#9fe8ff':'#f0e2c8','left',m.w!=='you');
+      ly+=11;});
+    ly+=3;
+  });
+  G._sheetY=y;G._sheetH=total;G._sheetItems=items;
 }
 
 /* ---------- dock & sheets ---------- */
@@ -1203,21 +1881,38 @@ var COMMANDS=[
   {t:'Surprise me',p:'Surprise me with something fun, useful, or interesting.'}];
 var sheetCache={key:'',items:null};
 function sheetItems(id){
-  var key=id+'|'+S.auto+'|'+S.sound;
+  var key=id+'|'+S.auto+'|'+S.autoSend+'|'+S.sound+'|'+S.voice+'|'+S.chatLog.length;
   if(sheetCache.key===key)return sheetCache.items;
   var items=buildSheetItems(id);
   sheetCache={key:key,items:items};
   return items;}
 function buildSheetItems(id){
   if(id==='chat')return[
+    {t:'🎙  Talk to Meta',sub:'push-to-talk · companion brain',
+      act:function(){chat.toggleMode=true;startListening('sheet');}},
+    {t:'💬  Chat log',sub:'recent companion chats',
+      act:function(){openSheet('chatlog');}},
     {t:'▶  ENTER MUSE',sub:'open muse.ai chat',act:function(){openMuse(null,'chat');}},
     {t:'✎  New idea chat',sub:'copy prompt + open',act:function(){openMuse('I have a new idea I want to explore with you.','idea');}},
     {t:'☀  Plan my day',sub:'copy prompt + open',act:function(){openMuse(COMMANDS[0].p,'plan');}},
     {t:(S.auto?'◉':'○')+'  Auto-open Muse',sub:S.auto?'on — opens after greeting':'off — stay & play',
       act:function(){S.auto=!S.auto;save();SFX.pop();
-        say(S.auto?'Auto-open ON.':'Auto-open OFF. Staying here!',1.8);}}];
+        say(S.auto?'Auto-open ON.':'Auto-open OFF. Staying here!',1.8);}},
+    {t:'ℹ  Push-to-talk help',sub:'how chatting with Meta works',
+      act:function(){openSheet('help');}}];
   if(id==='voice')return[
     {t:'🎙  TALK TO MUSE',sub:'opens muse.ai — tap mic',act:talkToMuse},
+    {t:'🗣  Push-to-talk here',sub:'chat with companion Meta',
+      act:function(){chat.toggleMode=true;startListening('sheet');}},
+    {t:(S.autoSend?'◉':'○')+'  AUTO-SEND TO MUSE',
+      sub:S.autoSend?'on — words copy + Muse opens':'off — brain replies only',
+      act:function(){S.autoSend=!S.autoSend;save();SFX.pop();
+        if(!S.autoSend){chat.autoHandoffT=0;chat.autoHandoffText=null;}
+        say(S.autoSend?'Auto-send ON — straight to Muse!'
+          :'Auto-send OFF. Just us two.',2.2);}},
+    {t:'🔈  Voice replies '+(S.voice?'ON':'OFF'),sub:'Meta speaks replies aloud',
+      act:function(){S.voice=!S.voice;save();SFX.pop();
+        if(S.voice)speakReply('Voice on!');}},
     {t:'💡  Voice tip',sub:'hold side button in Muse',act:function(){
       metaState='talking';stateT=0;say('In Muse, tap the phone icon to talk to me!',3);}},
     {t:'🔊  Sound '+(S.sound?'ON':'OFF'),sub:'companion sound effects',
@@ -1225,11 +1920,22 @@ function buildSheetItems(id){
   if(id==='features')return ['Feed','Ideas','Goals','Library','Search'].map(function(f){
     return{t:'✦  '+f,sub:'ask Muse + open',act:function(){
       openMuse('Show me my '+f+' highlights and anything new there.',f);}};});
+  if(id==='help')return[
+    {t:'🎙 Hold the mic button',sub:'speak, release to send',act:function(){}},
+    {t:'◉ Side button tap',sub:'start / stop listening',act:function(){}},
+    {t:'↕ Scroll wheel',sub:'cycle dock, sheets, games',act:function(){}},
+    {t:'♥ Tap Meta\'s face',sub:'companion mode + games',act:function(){}},
+    {t:'🧠 Companion brain',sub:'in-app chat, not live Muse',act:function(){}},
+    {t:'▶ Auto-send to Muse',
+      sub:S.autoSend?'words copy + Muse opens — paste & send'
+        :'off — SEND TO MUSE button instead',act:function(){}}];
+  if(id==='chatlog')return S.chatLog.map(function(m){
+    return{t:m.w+': '+m.t+(m.sent?' → sent to Muse':''),sub:'',act:function(){}};});
   if(id==='commands')return COMMANDS.map(function(c){
     return{t:'⚙  '+c.t,sub:'copy prompt + open',act:function(){openMuse(c.p,c.t);}};});
   return[];
 }
-var SHEET_TITLES={chat:'CHAT WITH MUSE',voice:'VOICE',features:'MUSE FEATURES',commands:'COMMAND DECK'};
+var SHEET_TITLES={chat:'CHAT WITH MUSE',voice:'VOICE',features:'MUSE FEATURES',commands:'COMMAND DECK',chatlog:'CHAT LOG',help:'PUSH-TO-TALK HELP'};
 function openSheet(id){G.sheet=id;G.sheetSel=0;SFX.pop();
   M.armR=-.9;M.bendR=.9;M.headTilt=-.12;}
 function closeSheet(){G.sheet=null;SFX.pop();M.armR=.7;M.headTilt=0;}
@@ -1249,6 +1955,7 @@ function drawDock(){
 }
 function drawSheet(){
   if(G.sheetAnim<=0.01)return;
+  if(G.sheet==='chatlog'){drawChatLogSheet();return;}
   var items=sheetItems(G.sheet||'chat');
   var ih=30,hh=40,total=hh+items.length*ih+8;
   var y=H-total*clamp(G.sheetAnim,-.03,1.05);
@@ -1283,8 +1990,12 @@ function updateHome(dt){
   lookT-=dt;
   if(lookT<0){lookT=rnd(1.6,3.6);M.lookTX=rnd(-1,1);M.lookTY=rnd(-.5,.7);}
   if(metaState==='idle'&&G.t-downT<4){
-    M.lookTX=clamp((pointer.x-M.x)/70,-1,1);
-    M.lookTY=clamp((pointer.y-(M.y-126))/70,-.6,.8);}
+    if(camSpr.x>.5){ /* face close-up: eyes follow the finger */
+      M.lookTX=clamp((pointer.x-120)/80,-1,1);
+      M.lookTY=clamp((pointer.y-104)/80,-.6,.8);}
+    else{
+      M.lookTX=clamp((pointer.x-M.x)/70,-1,1);
+      M.lookTY=clamp((pointer.y-(M.y-126))/70,-.6,.8);}}
   steamT-=dt;
   if(steamT<0){steamT=rnd(2.4,5);spawn('steam',M.x-24,M.y-104,2,{vy:-22});}
   if(metaState==='idle'){
@@ -1297,7 +2008,7 @@ function updateHome(dt){
     if(waveT<=0)M.bendR=damp(M.bendR,G.sheet?.9:.5,4.5,dt);
     M.headTilt=damp(M.headTilt,Math.sin(G.t*.6)*.06,3.5,dt);
     quipT-=dt;
-    if(quipT<0){quipT=rnd(16,30);if(!bubble.text||bubble.t>bubble.max)say(pick(QUIPS),2.6);}
+    if(quipT<0){quipT=rnd(16,30);if(chat.state==='idle'&&!chat.showChips&&(!bubble.text||bubble.t>bubble.max))say(pick(QUIPS),2.6);}
     /* occasional idle flourish */
     if(idleT>7&&Math.random()<dt*.14){idleT=0;
       var f=pick(['polish','stretch','yawn']);
@@ -1318,13 +2029,47 @@ function updateHome(dt){
     if(Math.random()<dt*2.4)spawn('ring',M.x+30,M.y-150,1,{col:'#ffd98a',size:3,max:.8,vx:0,vy:-9});
     if(stateT>2.6&&!G.pendingOpen){M.goggles=false;M.gauge=.55;setState('idle');M.eye='open';}
   }
+  else if(metaState==='listening'){
+    M.mouth=damp(M.mouth,0,8,dt);M.gauge=.7;
+    M.lookTX=clamp((pointer.x-120)/90,-1,1);M.lookTY=-.1;
+    M.headTilt=damp(M.headTilt,.15,6,dt);
+    if(Math.random()<dt*3)
+      spawn('ring',M.x+34,M.y-128,1,{col:'#ff9e9e',size:2,max:.7,vx:-14,vy:0});
+  }
+  else if(metaState==='thinking'){
+    M.mouth=damp(M.mouth,0,8,dt);M.gauge=.85;M.gear+=dt*7;
+    M.lookTX=.55;M.lookTY=-.7;
+    M.headTilt=damp(M.headTilt,-.13,6,dt);
+    if(Math.random()<dt*2.2)
+      spawn('ring',M.x+38,M.y-150,1,{col:'#ffd98a',size:3,max:.8,vx:0,vy:-9});
+  }
   else if(metaState==='talking'){
-    M.mouth=.35+.65*Math.abs(Math.sin(G.t*11));
+    M.mouth=clamp(.3+.55*Math.abs(Math.sin(G.t*10.3))+
+      .3*Math.abs(Math.sin(G.t*23.7)),0,1);
     M.headTilt=damp(M.headTilt,Math.sin(G.t*3.4)*.09,10,dt);
     M.armL=2.8+Math.sin(G.t*5)*.25;M.armR=.35+Math.cos(G.t*5)*.25;
     M.bendL=.8;M.bendR=.8;
     if(Math.random()<dt*3.4)spawn('ring',M.x+16,M.y-126,1,{col:'#9fe8ff',size:2,max:.9,vx:15,vy:-3});
-    if(stateT>3.4&&!G.pendingOpen){setState('idle');M.eye='open';M.mouth=0;}
+    if(chat.state==='talking'){
+      chat.talkT-=dt;
+      /* finish on TTS end, or safety timeout if onend never fires */
+      if((chat.talkT<=0&&!chat.ttsActive)||chat.talkT<-2.5)finishTalk();
+    }
+    else if(stateT>3.4&&!G.pendingOpen){setState('idle');M.eye='open';M.mouth=0;}
+  }
+  /* chat timers: thinking -> reply, reply panel, pending action */
+  if(chat.state==='thinking'){
+    chat.thinkT-=dt;
+    if(chat.thinkT<=0)deliverReply();
+  }
+  if(chat.replyT>0)chat.replyT-=dt;
+  if(chat.autoHandoffT>0){
+    chat.autoHandoffT-=dt;
+    if(chat.autoHandoffT<=0)doAutoSend();
+  }
+  if(chat.pendingAction){
+    chat.actionT-=dt;
+    if(chat.actionT<=0)runPendingAction();
   }
   if(G.pendingOpen!==null&&G.pendingOpen!==undefined){
     G.pendingT-=dt;
@@ -1332,7 +2077,7 @@ function updateHome(dt){
       M.goggles=false;M.gauge=.55;setState('idle');M.eye='open';M.mouth=0;}
   }
   /* auto-launch (v4 behavior, only if enabled) */
-  if(S.auto&&G.mode==='home'&&!G.sheet&&metaState==='idle'){
+  if(S.auto&&G.mode==='home'&&!G.sheet&&metaState==='idle'&&chat.state==='idle'){
     G.autoT-=dt;
     if(G.autoT<=0){G.autoT=999;openMuse(null,'auto');}
   }
@@ -1346,6 +2091,8 @@ var RAIL=[
   {id:'exit',icon:'✕',label:'HOME'}];
 var act={name:null,t:0,combo:0,juggleN:3,juggleT:0,dropT:0,phase:'',phaseT:0};
 function enterCompanion(){
+  if(chat.state==='listening')stopListening(false);
+  hideTypedInput();
   G.mode='companion';G.sheet=null;metaState='idle';M.goggles=false;M.tx=104;
   say(pick(["Playtime! Pick a game →","My favorite part of the day!",
     "Tap an icon, Jeff!"]),2.6);
@@ -1761,7 +2508,7 @@ function update(dt){
   if(blinkPhase>0){blinkPhase-=dt;
     if(blinkPhase<=0&&M.eye==='sleepy')M.eye=eyeBeforeBlink;}
   else if(blinkT<0){blinkT=rnd(2.2,4.6);
-    if((G.mode==='home'&&metaState==='idle')||
+    if((G.mode==='home'&&metaState!=='working')||
        (G.mode==='companion'&&!G.activity)){
       eyeBeforeBlink=M.eye;M.eye='sleepy';blinkPhase=.15;}}
   /* UI springs: sheet, dock/rail selection, sheet selection, press */
@@ -1771,6 +2518,7 @@ function update(dt){
   var railIdx=RAIL.map(function(r){return r.id;}).indexOf(G.activity||'hoops');
   railSpr.step(railIdx<0?0:railIdx,dt);
   sheetSelSpr.step(G.sheetSel,dt);
+  camSpr.step(camTarget(),dt);
   pressSpr.step((press.kind&&G.t-press.t<.16)?.8:1,dt);
   if(G.mode==='entrance')updateEntrance(dt);
   else if(G.mode==='home')updateHome(dt);
@@ -1814,6 +2562,16 @@ function render(){
   ballDraw.x=lerp(ballPrev.x,ball.x,a);
   ballDraw.y=lerp(ballPrev.y,ball.y,a);
   ballDraw.rot=lerp(ballPrev.rot,ball.rot,a);
+  /* camera: face close-up at home, full body in companion mode,
+     spring-zoomed between them (interpolated like the pose) */
+  var cam=lerp(posePrev.cam||0,camSpr.x,a);
+  var zoom=1+1.42*cam;
+  var anchorY=lerp(150,98,cam);
+  var focusX=lerp(120,pm.x,cam*.85);
+  var focusY=lerp(150,pm.y-126,cam);
+  ctx.save();
+  ctx.translate(120,anchorY);ctx.scale(zoom,zoom);
+  ctx.translate(-focusX,-focusY);
   drawBackdrop(G.mode==='companion'?G.dim:0);
   if(G.mode==='companion'&&act.name==='hoops')drawHoops();
   /* entrance props under Meta */
@@ -1851,28 +2609,38 @@ function render(){
     ctx.fillStyle='#5a3d22';ctx.beginPath();ctx.ellipse(120,FLOOR+5,54,15,0,Math.PI,0);ctx.fill();
   }else drawMeta(pm);
   drawParts();
+  ctx.restore();
   if(G.mode==='home'||G.mode==='entrance'){
-    txt('META MUSE',120,16,13,'#ffd98a','center',true);
-    if(S.streak>1)txt('🔥 '+S.streak+'-day streak',120,31,8,'#ffb84d');
+    if(cam<.72){txt('META MUSE',120,16,13,'#ffd98a','center',true);
+      if(S.streak>1)txt('🔥 '+S.streak+'-day streak',120,31,8,'#ffb84d');}
+    drawChatPanel();
     drawDock();
+    drawPTT();
     drawSheet();
   }
   if(G.mode==='companion'){
     drawRail();drawAffection();
     if(!G.activity)txt('tap Meta or pick a game',100,222,9,'#e8c9a8');
   }
-  drawBubble(pm.x,pm.y-174*(pm.s||1));
+  if(!(G.mode==='home'&&(chat.state!=='idle'||chat.showChips||chat.replyT>0)))
+    drawBubble(cam>.5?120:pm.x,cam>.5?50:pm.y-174*(pm.s||1));
 }
 
 /* ---------- input ---------- */
 function toLocal(e){try{var r=canvas.getBoundingClientRect();
   return{x:(e.clientX-r.left)/r.width*W,y:(e.clientY-r.top)/r.height*H};}
   catch(err){return{x:0,y:0};}}
-function metaHit(p){var dx=p.x-M.x,dy=p.y-(M.y-72);
-  return Math.abs(dx)<42&&dy>-78&&dy<76;}
+function metaHit(p){
+  if(G.mode==='home'){var dx=p.x-120,dy=p.y-104;
+    return Math.abs(dx)<80&&dy>-76&&dy<96;}
+  var dx2=p.x-M.x,dy2=p.y-(M.y-72);
+  return Math.abs(dx2)<42&&dy2>-78&&dy2<76;}
+function pttHit(p){return G.mode==='home'&&!G.sheet&&
+  Math.hypot(p.x-PTT.x,p.y-PTT.y)<PTT.r+9;}
 var downPos=null,downT=0,press={kind:null,idx:-1,t:-9},pointer={x:120,y:140};
 function onDown(p){
   downPos=p;downT=G.t;audio();pointer=p;
+  if(pttHit(p)){press.kind='ptt';press.idx=0;pttDown();return;}
   press.t=G.t;
   if(G.sheet){press.kind='sheet';
     var items=G._sheetItems||sheetItems(G.sheet),sy=G._sheetY||120;
@@ -1907,6 +2675,7 @@ function onMove(p){pointer=p;
       M.squashT=.16;M.eye='wow';
       if(Math.random()<.24)spawn('heart',M.x+rnd(-16,16),M.y-140,1);}}}
 function onUp(p){
+  if(press.kind==='ptt'){press.kind=null;downPos=null;pttUp();return;}
   if(metaDrag.on){
     var wasDrag=metaDrag.moved;metaDrag.on=false;M.squashT=0;
     M.xv=clamp(metaDrag.vel,-160,160);
@@ -1938,6 +2707,15 @@ function handleTap(p){
     closeSheet();return;
   }
   if(G.mode==='home'){
+    for(var ci=0;ci<chipRects.length;ci++){var cr=chipRects[ci];
+      if(p.x>=cr.x&&p.x<=cr.x+cr.w&&p.y>=cr.y&&p.y<=cr.y+cr.h){
+        hideTypedInput();submitMessage(cr.text,{local:true});return;}}
+    if(sendBtnRect&&p.x>=sendBtnRect.x&&p.x<=sendBtnRect.x+sendBtnRect.w&&
+       p.y>=sendBtnRect.y&&p.y<=sendBtnRect.y+sendBtnRect.h){
+      if(chat.copyFallback)manualCopyFallback();
+      else sendPendingToMuse();
+      return;}
+    if(pttHit(p))return; /* PTT handled on down/up */
     if(p.y>=FLOOR){var i=clamp(Math.floor(p.x/48),0,4);G.dockSel=i;activateDock();return;}
     if(metaHit(p)){enterCompanion();return;}
     return;
@@ -1980,9 +2758,11 @@ function activateSheetItem(){
   var items=sheetItems(G.sheet),it=items[G.sheetSel];
   if(!it)return;
   var keepOpen=(G.sheet==='chat'&&it.t.indexOf('Auto-open')>0)||
-               (G.sheet==='voice'&&it.t.indexOf('Sound')>0);
+               (G.sheet==='voice'&&(it.t.indexOf('Sound')>0||
+                 it.t.indexOf('Voice replies')>0));
+  var beforeSheet=G.sheet;
   it.act();
-  if(!keepOpen)G.sheet=null;
+  if(!keepOpen&&G.sheet===beforeSheet)G.sheet=null;
 }
 function onScroll(dir){
   if(G.mode==='entrance')return;
@@ -1999,19 +2779,24 @@ function onScroll(dir){
 function onSide(){
   if(G.mode==='entrance'){ent.t=ent.dur;return;}
   if(G.sheet){activateSheetItem();return;}
-  if(G.mode==='home'){activateDock();return;}
+  if(G.mode==='home'){togglePTT();return;}
   if(G.mode==='companion'){poke();}
 }
 try{
   canvas.addEventListener('pointerdown',function(e){onDown(toLocal(e));});
   canvas.addEventListener('pointermove',function(e){onMove(toLocal(e));});
   canvas.addEventListener('pointerup',function(e){onUp(toLocal(e));});
-  canvas.addEventListener('pointercancel',function(){drag.on=false;downPos=null;});
+  canvas.addEventListener('pointercancel',function(){drag.on=false;downPos=null;if(chat.held){chat.held=false;stopListening(false);}});
 }catch(e){}
 if(typeof addEventListener==='function'){
   addEventListener('scrollUp',function(){onScroll(-1);});
   addEventListener('scrollDown',function(){onScroll(1);});
   addEventListener('sideClick',function(){onSide();});
+  /* true PTT hold if the device sends press/release; sideClick
+     tap-toggle above remains the fallback when it does not */
+  addEventListener('sideButtonDown',function(){
+    if(G.mode==='home'&&!G.sheet)pttDown();});
+  addEventListener('sideButtonUp',function(){pttUp();});
   addEventListener('wheel',function(e){onScroll(e.deltaY>0?1:-1);},{passive:true});
   addEventListener('keydown',function(e){
     if(e.key==='ArrowDown'||e.key==='ArrowRight')onScroll(1);
@@ -2070,7 +2855,18 @@ window.__mm={G:G,M:M,S:S,bubble:bubble,update:update,render:render,startEntrance
   ikArm:ikArm,computePoseTarget:computePoseTarget,snapPose:snapPose,
   flourish:function(){return flourish;},
   setFlourish:function(k){flourish={kind:k,t:0,dur:2.6};},
-  lastAction:function(){return lastAction;}};
+  lastAction:function(){return lastAction;},
+  chat:chat,brainReply:brainReply,submitMessage:submitMessage,
+  submitTyped:submitTyped,startListening:startListening,
+  stopListening:stopListening,togglePTT:togglePTT,
+  pttDown:pttDown,pttUp:pttUp,speakReply:speakReply,
+  recogAvailable:recogAvailable,sendPendingToMuse:sendPendingToMuse,
+  doAutoSend:doAutoSend,manualCopyFallback:manualCopyFallback,
+  copyTextAsync:copyTextAsync,
+  sendBtnRect:function(){return sendBtnRect;},
+  camSpr:camSpr,camTarget:camTarget,PTT:PTT,
+  setSpeechRecognition:function(c){recogCtorOverride=c;recog=null;},
+  setTTS:function(e){ttsOverride=e;}};
 ['ent','ball','hoop','score','metaAI','act'].forEach(function(k){
   Object.defineProperty(window.__mm,k,{get:function(){return eval(k);}});});
 </script>
